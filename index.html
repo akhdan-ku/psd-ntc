@@ -144,17 +144,6 @@
       gap: 8px;
     }
 
-    .mqtt-controls input,
-    .mqtt-controls select {
-      height: 34px;
-      padding: 0 10px;
-      border-radius: 10px;
-      border: 1px solid #cbd5e1;
-      font-size: 12px;
-      background: #f8fafc;
-      color: var(--text-main);
-    }
-
     .btn {
       height: 34px;
       padding: 0 13px;
@@ -168,7 +157,6 @@
       gap: 6px;
     }
 
-    .btn-primary { background: var(--sidebar-blue); color: #fff; }
     .btn-secondary { background: #e2e8f0; color: #0f172a; }
     .btn-danger { background: #fee2e2; color: #991b1b; }
 
@@ -455,20 +443,15 @@
       <header class="topbar">
         <div class="topbar-title">
           <h1>Monitoring Suhu NTC 10K — Raw vs Moving Average (FIR)</h1>
-          <p>ESP32S NodeMCU (GPIO 34, ADC1) • Resistor 10 kΩ • Broker EMQX MQTT WebSocket</p>
+          <p>ESP32S NodeMCU (GPIO 34, ADC1) • Resistor 10 kΩ • Auto-Connect EMQX Cloud</p>
         </div>
 
         <div class="mqtt-controls">
-          <input id="brokerUrl" type="text" value="wss://broker.emqx.io:8084/mqtt" style="width: 225px;" title="EMQX WebSocket URL" />
-          <input id="topicSub" type="text" value="itats/dsp/ntc10k/telemetry" style="width: 195px;" title="MQTT Topic" />
-          <input id="mqttUser" type="text" placeholder="Username (opsional)" style="width: 120px;" />
-          <input id="mqttPass" type="password" placeholder="Password (opsional)" style="width: 120px;" />
-          <button class="btn btn-primary" id="btnConnect" onclick="toggleConnect()">Connect</button>
           <button class="btn btn-secondary" onclick="toggleSim()">Simulasi</button>
           <button class="btn btn-danger" onclick="resetData()">Reset</button>
           <span class="status-pill" id="statusPill">
             <span class="status-dot"></span>
-            <span id="statusText">Disconnected</span>
+            <span id="statusText">Menghubungkan...</span>
           </span>
         </div>
       </header>
@@ -572,6 +555,16 @@
   </div>
 
   <script>
+    // ==========================================
+    // KONFIGURASI EMQX CLOUD (AUTO-CONNECT)
+    // Catatan: Protokol MQTT wajib memakai topic.
+    // Gunakan topik singkat default "ntc" (disamakan dengan ESP32).
+    // ==========================================
+    const MQTT_BROKER_URL = "wss://t0111846.aka.us-east-1.emqxsl.com:8084/mqtt";
+    const MQTT_USERNAME   = "psd_ntc";
+    const MQTT_PASSWORD   = "psd_ntc";
+    const MQTT_TOPIC      = "ntc";
+
     const MAX_POINTS = 120;
     const labels = [];
     const rawSeries = [];
@@ -628,37 +621,25 @@
       const label = document.getElementById("statusText");
       pill.classList.toggle("connected", connected);
       label.textContent = text;
-      document.getElementById("btnConnect").textContent = connected ? "Disconnect" : "Connect";
     }
 
-    function toggleConnect() {
-      if (client && client.connected) {
-        client.end(true);
-        client = null;
-        setStatus(false, "Disconnected");
-        return;
-      }
-
+    function connectMQTT() {
       stopSim();
-      const url = document.getElementById("brokerUrl").value.trim();
-      const topic = document.getElementById("topicSub").value.trim();
-      const username = document.getElementById("mqttUser").value.trim();
-      const password = document.getElementById("mqttPass").value;
-
       const options = {
         clean: true,
         connectTimeout: 5000,
+        reconnectPeriod: 3000,
+        username: MQTT_USERNAME,
+        password: MQTT_PASSWORD,
         clientId: "web_dsp_ntc_" + Math.random().toString(16).slice(2, 8)
       };
-      if (username) options.username = username;
-      if (password) options.password = password;
 
       setStatus(false, "Connecting...");
-      client = mqtt.connect(url, options);
+      client = mqtt.connect(MQTT_BROKER_URL, options);
 
       client.on("connect", () => {
         setStatus(true, "Connected (EMQX)");
-        client.subscribe(topic, { qos: 0 });
+        client.subscribe(MQTT_TOPIC, { qos: 0 });
       });
 
       client.on("message", (_t, payload) => {
@@ -676,18 +657,18 @@
       });
 
       client.on("error", () => setStatus(false, "MQTT Error"));
-      client.on("offline", () => setStatus(false, "Offline"));
+      client.on("offline", () => setStatus(false, "Reconnecting..."));
     }
 
     function toggleSim() {
       if (simTimer) {
         stopSim();
+        connectMQTT();
         return;
       }
       if (client && client.connected) {
         client.end(true);
         client = null;
-        setStatus(false, "Disconnected");
       }
       setStatus(true, "Simulasi Aktif");
       const win = [];
@@ -734,7 +715,6 @@
 
       tempChart.update();
 
-      // KPI cards & ring indicators (mapped roughly 15..55 C for visual ring)
       const pctRaw = Math.max(5, Math.min(100, ((raw - 15) / 40) * 100));
       const pctMa = Math.max(5, Math.min(100, ((ma - 15) / 40) * 100));
       document.getElementById("ringRaw").style.setProperty("--pct", pctRaw + "%");
@@ -744,7 +724,6 @@
       document.getElementById("adcInfo").textContent = `ADC: ${adc || "-"} | V: ${v ? v.toFixed(2) : "-"} V`;
       document.getElementById("sampleCount").textContent = `Sampel: ${logRows.length}`;
 
-      // Statistical metrics
       const sRaw = stdDev(rawSeries);
       const sMa = stdDev(maSeries);
       const red = sRaw > 0 ? ((sRaw - sMa) / sRaw) * 100 : 0;
@@ -787,9 +766,7 @@
         alert("Belum ada data untuk diunduh.");
         return;
       }
-      const csv = "ts_ms,adc_raw,v_out,temp_raw_c,temp_ma_c
-" + logRows.join("
-");
+      const csv = "ts_ms,adc_raw,v_out,temp_raw_c,temp_ma_c\n" + logRows.join("\n");
       const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -803,6 +780,9 @@
       const el = document.getElementById(id);
       if (el) el.scrollIntoView({ behavior: "smooth" });
     }
+
+    // Langsung konek ke EMQX saat halaman dibuka
+    window.addEventListener("DOMContentLoaded", connectMQTT);
   </script>
 </body>
 </html>
